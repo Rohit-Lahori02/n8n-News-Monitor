@@ -58,26 +58,67 @@ Be tight and skimmable. No preamble, no closing remarks.
 
 ## AI tools/prompts used to DESIGN this workflow
 
-- **Tool:** Claude (Claude Code / Opus).
-- **How it was used:** iteratively planned the automation architecture — node topology,
-  the fan-out + Merge pattern, Continue-On-Fail fault tolerance, the empty-week fallback
-  branch, and the n8n Cloud sandbox constraint that forces a dedicated XML node.
+- **Tool:** Claude (Claude Code / Opus), used conversationally over multiple turns to plan
+  the architecture, then generate and revise the actual `workflow.json`, `README.md`, and
+  this file.
 
-Representative design prompts used:
+Below are my actual prompts, verbatim, in the order I gave them.
 
-1. *"Build an automated n8n workflow that monitors competitor/industry AI news weekly,
-   summarizes with AI, and delivers a digest to Slack or email. Plan the architecture first."*
-2. *"Add a manual trigger for testing. Make the 3 HTTP requests fan out and use the correct
-   Merge pattern so we wait for all three branches, then aggregate once."*
-3. *"Make it fault tolerant: Continue-On-Fail on each HTTP request; Aggregate only processes
-   successful responses. If zero feeds succeed after the 7-day filter, skip the AI call and
-   send a 'no news this week' message."*
-4. *"Should we add an XML node after the HTTP request to convert XML to JSON, or avoid it?"*
-   → Established that n8n Cloud's Code sandbox can't parse XML, so a dedicated XML node is required.
-5. *"Keep a 10s timeout per HTTP request; use Gemini 3.5 Flash Lite; switch the third feed to
-   Wired so all three are uniform RSS 2.0."*
-6. *"Normalize source names to TechCrunch/VentureBeat/WIRED; add a dynamic 'X/3 feeds
-   succeeded · … unavailable · N stories analyzed' footer; stop Gemini reproducing URLs;
-   render links as Slack `<URL|title>`; distinguish 'feeds up but no articles' from 'all
-   feeds failed'."* — This round also fixed a diversity bug found in testing (one busy feed
-   crowding out others under the 15-item cap) by round-robin balancing across feeds.
+**Prompt 1 (kickoff, after pasting the assignment brief):**
+> I made a new github repo in n8n folder so give me steps on how will we be implementing
+> this.. and how the implementation would look like, lets plan and then implement the code
+> after i say.. you can ask me any additional questions needed to understand better.
+
+**Prompt 2 (after reviewing the proposed architecture):**
+> can we add a manual trigger button as well for testing. also make sure the 3 HTTP request
+> nodes run in parallel, need to take care of latency as well. Use the correct Merge pattern
+> so we wait for all three branches, then Aggregate once.
+>
+> Also make sure if one of the news feeds fail the entire workflow doesnt break. Use
+> Continue On Fail on each HTTP Request, and Aggregate should only process successful
+> responses. If zero feeds succeed after the 7 day filter skip the AI call and send a
+> message like "no news this week" to slack or gmail.
+
+**Prompt 3 (scaling back parallelism, asking about XML parsing):**
+> remove timeouts for now we will check that later lets do it sequentially for now.. also
+> should we add XML node after http request to convert xml text to json or we should avoid
+> it??
+
+**Prompt 4 (locking model, timeout, and third feed):**
+> keep a 10 second timeout for each http request just in case any news source fails.. also
+> we will use gemini 3.5 flash lite for this and lets move to wired.
+
+**Prompt 5 (greenlight to build):**
+> fine build it now.
+
+**Prompt 6 (after running two live tests, with the actual Slack output pasted in):**
+> I did two tests for this workflow
+>
+> test 1 - normal run with all 3 feeds available
+> [pasted the full Slack digest output from test 1]
+>
+> test 2 - Fault-tolerance run with the TechCrunch URL intentionally invalid:
+> [pasted the full Slack digest output from test 2]
+>
+> the fault test passed.. but have changes to be made.
+>
+> 1. Normalize source names to exactly TechCrunch, VentureBeat, and WIRED instead of using
+> channel titles.
+> 2. include in footer "2/3 feeds succeeded · TechCrunch unavailable · 15 stories analyzed"
+> Adapt the values dynamically for each run.
+> 3. Do not let Gemini reproduce article URLs. One test showed that it changed a URL, which
+> can create broken links. Gemini should cite source names only.
+> 4. also can we change the [title](URL) to <URL|Article title>
+> 5. also distinguish between feeds succeeded but contained no recent articles and all feeds
+> failed.
+>
+> any other changes you think we could do based on the message output i have given above??
+
+(Claude also independently flagged and fixed a diversity bug visible in the test 1 output:
+the footer only listed 2 of 3 sources even though all 3 feeds succeeded, because the old
+aggregation logic let one high-volume feed crowd out the others under the 15-item cap. Fixed
+with round-robin balancing across feeds.)
+
+**Prompt 7 (final tuning):**
+> apply temperature, Do not add HTTP retries. The three feeds already provide redundancy,
+> and sequential execution plus retries would increase worst-case latency.
