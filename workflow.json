@@ -1,0 +1,316 @@
+{
+  "name": "AI & Automation Weekly News Digest",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "11111111-0000-0000-0000-000000000001",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 120]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * 1"
+            }
+          ]
+        }
+      },
+      "id": "11111111-0000-0000-0000-000000000002",
+      "name": "Schedule Trigger (Mon 9AM)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 340]
+    },
+    {
+      "parameters": {
+        "url": "https://techcrunch.com/category/artificial-intelligence/feed/",
+        "options": {
+          "timeout": 10000,
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "11111111-0000-0000-0000-000000000003",
+      "name": "TechCrunch AI",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [260, 0],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "https://venturebeat.com/category/ai/feed/",
+        "options": {
+          "timeout": 10000,
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "11111111-0000-0000-0000-000000000004",
+      "name": "VentureBeat AI",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [260, 220],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "https://www.wired.com/feed/tag/ai/latest/rss",
+        "options": {
+          "timeout": 10000,
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "11111111-0000-0000-0000-000000000005",
+      "name": "Wired AI",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [260, 440],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "dataPropertyName": "data",
+        "options": {}
+      },
+      "id": "11111111-0000-0000-0000-000000000006",
+      "name": "Parse XML A",
+      "type": "n8n-nodes-base.xml",
+      "typeVersion": 1,
+      "position": [480, 0],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "dataPropertyName": "data",
+        "options": {}
+      },
+      "id": "11111111-0000-0000-0000-000000000007",
+      "name": "Parse XML B",
+      "type": "n8n-nodes-base.xml",
+      "typeVersion": 1,
+      "position": [480, 220],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "dataPropertyName": "data",
+        "options": {}
+      },
+      "id": "11111111-0000-0000-0000-000000000008",
+      "name": "Parse XML C",
+      "type": "n8n-nodes-base.xml",
+      "typeVersion": 1,
+      "position": [480, 440],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "numberInputs": 3,
+        "options": {}
+      },
+      "id": "11111111-0000-0000-0000-000000000009",
+      "name": "Merge Feeds",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [720, 220]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Runs once on ALL merged items. Each merged item = one feed branch, in the\n// SAME order as the Merge inputs (0=TechCrunch, 1=VentureBeat, 2=WIRED).\n// A branch that failed (HTTP/XML Continue-On-Fail) still arrives as one item\n// with no parsed RSS. Goal: normalize sources, track per-feed status, balance\n// across feeds, and ALWAYS emit exactly one output item.\nconst DAYS = 7;\nconst MAX_ITEMS = 15;\nconst cutoff = Date.now() - DAYS * 24 * 60 * 60 * 1000;\n\n// Canonical, normalized names — index-aligned to the HTTP/XML branches.\nconst FEEDS = ['TechCrunch', 'VentureBeat', 'WIRED'];\n\nconst all = $input.all();\nconst status = FEEDS.map((name) => ({ name, ok: false }));\nconst byFeed = FEEDS.map(() => []);\nconst seen = new Set();\n\nall.forEach((entry, i) => {\n  const idx = i < FEEDS.length ? i : FEEDS.length - 1;\n  const j = entry.json || {};\n\n  const channel = j && j.rss && j.rss.channel;\n  if (!channel) return;                 // failed feed -> stays ok:false\n  status[idx].ok = true;                 // reachable (even if it has 0 items)\n\n  let items = channel.item;\n  if (!items) return;\n  if (!Array.isArray(items)) items = [items];\n\n  for (const it of items) {\n    const title = String(it.title || '').trim();\n    if (!title) continue;\n\n    const key = title.toLowerCase();\n    if (seen.has(key)) continue;\n\n    const pub = it.pubDate || it.published || it.updated || '';\n    const ts = pub ? Date.parse(pub) : NaN;\n    if (!Number.isNaN(ts) && ts < cutoff) continue;  // older than 7 days\n\n    seen.add(key);\n\n    let link = it.link;\n    if (link && typeof link === 'object') link = link.href || link['@href'] || '';\n    link = String(link || '').trim();\n\n    let desc = it.description || it['content:encoded'] || it.summary || '';\n    desc = String(desc).replace(/<[^>]*>/g, ' ').replace(/\\s+/g, ' ').trim();\n    if (desc.length > 220) desc = desc.slice(0, 220) + '…';\n\n    byFeed[idx].push({ title, source: FEEDS[idx], link, snippet: desc, ts: Number.isNaN(ts) ? 0 : ts });\n  }\n});\n\n// Newest first within each feed...\nbyFeed.forEach((arr) => arr.sort((a, b) => b.ts - a.ts));\n\n// ...then round-robin across feeds so no single source crowds out the others.\nconst articles = [];\nlet round = 0;\nlet added = true;\nwhile (articles.length < MAX_ITEMS && added) {\n  added = false;\n  for (const arr of byFeed) {\n    if (arr[round]) {\n      articles.push(arr[round]);\n      added = true;\n      if (articles.length >= MAX_ITEMS) break;\n    }\n  }\n  round++;\n}\n\nconst feedsTotal = FEEDS.length;\nconst feedsSucceeded = status.filter((s) => s.ok).length;\nconst failedNames = status.filter((s) => !s.ok).map((s) => s.name);\nconst count = articles.length;\n\n// Dynamic footer, e.g. \"2/3 feeds succeeded · TechCrunch unavailable · 15 stories analyzed\".\nlet footer = `${feedsSucceeded}/${feedsTotal} feeds succeeded`;\nif (failedNames.length) footer += ` · ${failedNames.join(', ')} unavailable`;\nfooter += ` · ${count} stories analyzed`;\n\nconst dateStr = new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });\n\n// Block for the LLM — NO URLs, so Gemini cannot reproduce or mangle links.\nconst sourceText = articles\n  .map((a, i) => `${i + 1}. [${a.source}] ${a.title}\\n   ${a.snippet}`)\n  .join('\\n\\n');\n\n// Distinguish the two empty outcomes (point 5).\nlet emptyMessage = '';\nif (count === 0) {\n  if (feedsSucceeded === 0) {\n    emptyMessage = `⚠️ *Weekly AI & Automation Digest — ${dateStr}*\\n\\nCouldn't reach any news feeds this run (${failedNames.join(', ')}). No digest generated — will retry next Monday.\\n\\n---\\n_${footer}_`;\n  } else {\n    emptyMessage = `📭 *Weekly AI & Automation Digest — ${dateStr}*\\n\\nAll reachable feeds returned no new AI articles in the last 7 days.\\n\\n---\\n_${footer}_`;\n  }\n}\n\nreturn [{ json: { count, feedsSucceeded, feedsTotal, failedNames, articles, sourceText, footer, dateStr, emptyMessage } }];\n"
+      },
+      "id": "11111111-0000-0000-0000-000000000010",
+      "name": "Aggregate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [940, 220]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "cond-count",
+              "leftValue": "={{ $json.count }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "11111111-0000-0000-0000-000000000011",
+      "name": "Has News?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1160, 220]
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-flash-lite-latest",
+        "options": {
+          "temperature": 0.3
+        }
+      },
+      "id": "11111111-0000-0000-0000-000000000012",
+      "name": "Gemini 3.5 Flash Lite",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [1420, 320]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are a senior technology analyst writing a concise weekly digest of AI and automation news for a busy product team.\n\nBelow are this week's articles (numbered, with source name and snippet — links are deliberately omitted):\n\n{{ $json.sourceText }}\n\nUse ONLY the information above. Do not invent facts or statistics. Do NOT output any URLs, links, or markdown links of any kind — cite sources by their name in parentheses only, e.g. (WIRED) or (TechCrunch, VentureBeat).\n\nRespond in Slack-friendly markdown, formatted EXACTLY as:\n\n*Top Takeaways*\n- 3 to 5 bullet points, each one sentence, capturing the most important developments. Group related stories together and cite the source name(s) in parentheses.\n\n*Trend to Watch*\nOne short paragraph (2-3 sentences) on the biggest underlying theme across these stories.\n\nBe tight and skimmable. No preamble, no closing remarks.",
+        "batching": {}
+      },
+      "id": "11111111-0000-0000-0000-000000000013",
+      "name": "Summarize with Gemini",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.6,
+      "position": [1420, 100]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Wrap the AI output into the final Slack digest.\n// Links are built HERE from real article data (never from Gemini), using\n// Slack's <URL|title> mrkdwn so they always resolve correctly.\nconst ai = String($json.text || '').trim();\nconst agg = $('Aggregate').first().json;\n\nconst links = (agg.articles || [])\n  .filter((a) => a.link)\n  .slice(0, 8)\n  .map((a) => `• <${a.link}|${a.title}> _(${a.source})_`)\n  .join('\\n');\n\nlet digest = `*🗞️ Weekly AI & Automation Digest — ${agg.dateStr}*\\n\\n`;\ndigest += ai + '\\n\\n';\nif (links) digest += `*🔗 Top stories*\\n${links}\\n\\n`;\ndigest += `---\\n_${agg.footer}_`;\n\nreturn [{ json: { digest } }];\n"
+      },
+      "id": "11111111-0000-0000-0000-000000000014",
+      "name": "Format Digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1660, 100]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "assign-digest",
+              "name": "digest",
+              "type": "string",
+              "value": "={{ $json.emptyMessage }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "11111111-0000-0000-0000-000000000015",
+      "name": "No News Message",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1420, 460]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "#ai-news"
+        },
+        "text": "={{ $json.digest }}",
+        "otherOptions": {}
+      },
+      "id": "11111111-0000-0000-0000-000000000016",
+      "name": "Send to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [1880, 260]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          { "node": "TechCrunch AI", "type": "main", "index": 0 },
+          { "node": "VentureBeat AI", "type": "main", "index": 0 },
+          { "node": "Wired AI", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Schedule Trigger (Mon 9AM)": {
+      "main": [
+        [
+          { "node": "TechCrunch AI", "type": "main", "index": 0 },
+          { "node": "VentureBeat AI", "type": "main", "index": 0 },
+          { "node": "Wired AI", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "TechCrunch AI": {
+      "main": [[ { "node": "Parse XML A", "type": "main", "index": 0 } ]]
+    },
+    "VentureBeat AI": {
+      "main": [[ { "node": "Parse XML B", "type": "main", "index": 0 } ]]
+    },
+    "Wired AI": {
+      "main": [[ { "node": "Parse XML C", "type": "main", "index": 0 } ]]
+    },
+    "Parse XML A": {
+      "main": [[ { "node": "Merge Feeds", "type": "main", "index": 0 } ]]
+    },
+    "Parse XML B": {
+      "main": [[ { "node": "Merge Feeds", "type": "main", "index": 1 } ]]
+    },
+    "Parse XML C": {
+      "main": [[ { "node": "Merge Feeds", "type": "main", "index": 2 } ]]
+    },
+    "Merge Feeds": {
+      "main": [[ { "node": "Aggregate", "type": "main", "index": 0 } ]]
+    },
+    "Aggregate": {
+      "main": [[ { "node": "Has News?", "type": "main", "index": 0 } ]]
+    },
+    "Has News?": {
+      "main": [
+        [ { "node": "Summarize with Gemini", "type": "main", "index": 0 } ],
+        [ { "node": "No News Message", "type": "main", "index": 0 } ]
+      ]
+    },
+    "Gemini 3.5 Flash Lite": {
+      "ai_languageModel": [
+        [ { "node": "Summarize with Gemini", "type": "ai_languageModel", "index": 0 } ]
+      ]
+    },
+    "Summarize with Gemini": {
+      "main": [[ { "node": "Format Digest", "type": "main", "index": 0 } ]]
+    },
+    "Format Digest": {
+      "main": [[ { "node": "Send to Slack", "type": "main", "index": 0 } ]]
+    },
+    "No News Message": {
+      "main": [[ { "node": "Send to Slack", "type": "main", "index": 0 } ]]
+    }
+  },
+  "pinData": {}
+}
